@@ -1,4 +1,4 @@
-"""scraper.py : scraper de prix pour books.toscrape.com (étape 2).
+"""scraper.py : scraper de prix pour books.toscrape.com (étape 3).
 
 Ce fichier télécharge UNE page du site d'entraînement, en extrait les
 livres (titre, prix, adresse) et affiche les cinq premiers.
@@ -145,21 +145,113 @@ def ecrire_csv(livres, chemin):
     # Crée le dossier s'il n'existe pas encore.
     chemin.parent.mkdir(exist_ok=True)
 
-    # PIÈGE : newline="" est indispensable sous Windows. Sans lui, chaque
-    # ligne du CSV est suivie d'une ligne vide en trop.
-    # encoding="utf-8" garde les accents des titres.
-    with open(chemin, "w", newline="", encoding="utf-8") as f:
+    # ÉCRITURE SÛRE : on écrit d'abord dans un fichier temporaire, puis on le
+    # renomme. Si le programme s'arrête au milieu de l'écriture (coupure de
+    # courant, Ctrl+C), l'ANCIEN fichier reste intact. Sans ça, on pourrait
+    # perdre tout l'historique d'un coup.
+    temporaire = chemin.with_suffix(".tmp")
+    with open(temporaire, "w", newline="", encoding="utf-8") as f:
         ecrivain = csv.DictWriter(f, fieldnames=["titre", "prix", "url"])
         ecrivain.writeheader() # première ligne : les noms de colonnes
-        ecrivain.writerows(livres) # une ligne par livre  
+        ecrivain.writerows(livres) # une ligne par livre 
+    # replace() remplace l'ancien fichier par le nouveau en une seule
+    # opération.
+    temporaire.replace(chemin)
+
+def lire_csv(chemin):
+    """Relit un CSV écrit par ecrire_csv.
+
+    Paramètre : chemin, un objet Path.
+    Renvoie : un dictionnaire {adresse du livre: prix}. Il est VIDE si le
+    fichier n'existe pas encore (première exécution).
+    """
+    if not chemin.exists():
+        return {}
+    
+    precedent = {}
+    with open (chemin, newline="", encoding="utf-8") as f:
+        for ligne in csv.DictReader(f):
+            try:
+                # On repère un livre par son ADRESSE et non par son titre :
+                # deux livres peuvent avoir le même titre, jamais la même adresse.
+                precedent[ligne["url"]] = float(ligne["prix"])
+            except (KeyError, ValueError, TypeError):
+                # SÉCURITÉ : une ligne abîmée (fichier modifié à la main,
+                # écriture interrompue) est ignorée au lieu de bloquer tout
+                # le programme. Même idée que tes fonctions charger() en JS.
+                continue
+    return precedent
+
+def detecter_alertes(livres, precedent, seuil=None):
+    """Compare les livres actuels avec ceux de l'exécution précédente.
+
+    Paramètres :
+        livres : liste de dictionnaires {"titre", "prix", "url"} d'aujourd'hui.
+        precedent : dictionnaire {adresse: ancien prix}, renvoyé par lire_csv.
+        seuil : prix en dessous duquel on signale un livre (None = pas de seuil).
+    Renvoie : un tuple (baisses, sous_seuil), deux listes de livres.
+    """
+    baisses = []
+    sous_seuil = []
+    for livre in livres:
+        # .get() renvoie None si l'adresse est absente : un livre nouveau,
+        # donc rien à comparer.
+        ancien = precedent.get(livre["url"])
+        if ancien is not None and livre["prix"] < ancien:
+           # {**livre, ...} copie le dictionnaire en y ajoutant une clé.
+            # C'est le même principe que le "spread" ... en JavaScript.
+            baisses.append({**livre, "ancien": ancien})
+        if seuil is not None and livre["prix"] <= seuil:
+            sous_seuil.append(livre)
+    return baisses, sous_seuil
+
+
+# Nombre maximal de lignes affichées par catégorie : avec un seuil élevé,
+# des centaines de livres pourraient correspondre.
+LIGNES_MAX = 10
+
+def afficher_alertes(baisses, sous_seuil, seuil, premiere_fois):
+    """Affiche le résultat de la comparaison dans le terminal."""
+    if premiere_fois:
+        print("Première exécution : aucune historique, donc pas de comparaison.")
+    elif not baisses:
+        print("Aucune baisse de prix depuis la dernière exécution.")
+    else:
+        print(f"{len(baisses)} baisse(s) de prix :")
+        for livre in baisses[:LIGNES_MAX]:
+            print(f" {livre['ancien']:.2f} -> {livre['prix']:.2f} GBP {livre['titre']}")
+        if len(baisses) > LIGNES_MAX:
+            print(f" ...et {len(baisses) - LIGNES_MAX} autres")
+
+    if seuil is not None:
+        print(f"{len(sous_seuil)} livre(s) à {seuil:.2f} GBP ou moins :")
+        for livre in sous_seuil[:LIGNES_MAX]:
+            print(f" {livre['prix']:.2f} GBP {livre['titre']}")
+        if len(sous_seuil) > LIGNES_MAX:
+            print(f" ... et {len(sous_seuil) - LIGNES_MAX} autres")
 
 
 if __name__ == "__main__":
       parser = argparse.ArgumentParser(description="Scrape les prix de books.toscrape.com.")
       parser.add_argument("--pages", type=int, default=None, help="nombre maximal de pages à lire (par défaut : toutes)")
+      parser.add_argument("--seuil", type=float, default=None, help="signale les livres à ce prix ou moins (en GBP)")
       args = parser.parse_args()
 
+      # Les exécutions partielles (--pages) écrivent dans un fichier de TEST :
+      # elles ne doivent jamais écraser l'historique complet.
+      nom = "livres_test.csv" if args.pages is not None else "livres.csv"
+      chemin = DOSSIER_DONNEES / nom
+
+      # 1. On scrape d'abord. Si ça échoue (réseau, page changée), l'ancien
+      #    fichier n'a pas été touché.  
       livres = scraper_tout(URL, max_pages=args.pages)
-      chemin = DOSSIER_DONNEES / "livres.csv"
+
+      # 2. ORDRE IMPORTANT : on lit l'historique AVANT d'écrire le nouveau
+      #    fichier, sinon on comparerait les prix d'aujourd'hui avec eux-mêmes.
+      precedent = lire_csv(chemin)
+      baisses, sous_seuil = detecter_alertes(livres, precedent, args.seuil)
+
+      # 3. On enregistre la nouvelle version, puis on affiche les alertes.
       ecrire_csv(livres, chemin)
       print(f"{len(livres)} livres enregistrés dans {chemin}")
+      afficher_alertes(baisses, sous_seuil, args.seuil, premiere_fois=not precedent)
