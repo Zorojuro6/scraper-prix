@@ -1,3 +1,5 @@
+Français | [English](README.md)
+
 # Scraper avec alerte de prix
 
 Programme Python en ligne de commande qui parcourt une librairie en ligne **d'entraînement**, enregistre le prix de chaque livre dans un fichier CSV, puis signale à chaque exécution les **baisses de prix** et les livres **sous un seuil**. Écrit avec `requests` et BeautifulSoup.
