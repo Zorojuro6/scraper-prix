@@ -1,6 +1,6 @@
 [Français](README.fr.md) | English
 
-# Price Scraper with Price Alerts
+# Price-Drop Alert Scraper
 
 A Python command-line program that crawls an online **practice bookstore**, records the price of each book in a CSV file, and reports **price drops** and books **below a specified threshold** every time it runs. Built with `requests` and BeautifulSoup.
 
